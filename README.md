@@ -1,93 +1,61 @@
-# Smart Meet – An Online Meeting Platform with Engagement Tracking and Automated Reports
+# SmartMeet API (`Smart-Meet-API`)
 
-# Project Description
+Backend service for **SmartMeet** — an intelligent video conferencing and real-time participant engagement analytics platform built with **Express**, **Apollo GraphQL**, **Prisma (PostgreSQL)**, **Stream Video & Chat SDK**, and **Brevo Email**.
 
-Smart Meet is an online meeting platform that helps hosts understand how engaged participants are during virtual meetings.
-It uses computer vision techniques such as head pose and gaze tracking to monitor attentiveness in real time. At the end of each session, the system generates automated reports showing individual participation and overall meeting productivity, allowing hosts to evaluate meeting effectiveness objectively.
+## Project Background
 
-## Features Implemented 
+This project originally began as a university Final Year Project (FYP), with the original repository hosted at:
+- **Original FYP Backend:** https://github.com/BSEF22M020/Backend
+- **Original FYP Frontend:** https://github.com/BSEF22M020/Front
 
-The following features are fully implemented in the current MVP:
+Now that university is complete, this repository is the **actively enhanced and maintained continuation** by the primary developer (**[Abdul-Ahad-hub](https://github.com/Abdul-Ahad-hub)**), featuring hardened authentication, Stream call lifecycle fixes, reliable engagement reporting, GraphQL security improvements, and production build fixes.
 
-## Core Platform Features
+## Tech Stack
 
-* User authentication (Sign Up / Login)
-* Host role with ability to create organizations
-* Host can add participants to organizations and meetings
-* Meeting scheduling and listing for hosts
-* Real-time meeting controls:
-    * Join / Leave meeting
-    * Microphone on/off
-    * Audio mute/unmute
-    * In-meeting chat
-    * Screen sharing
- 
-## Technologies Used
+- **Runtime:** Node.js + TypeScript (ESM)
+- **HTTP & GraphQL:** Express 5 + Apollo Server 4
+- **Database & ORM:** PostgreSQL + Prisma
+- **Video & Chat:** `@stream-io/node-sdk`
+- **Email:** `@getbrevo/brevo`
 
-### Backend
+## Getting Started
 
-* Node.js
-* Express.js
-* REST APIs (for create/update/delete operations)
-* GraphQL (for data retrieval)
+1. **Install dependencies:**
+   ```bash
+   npm install
+   ```
 
-### Database
+2. **Configure environment variables:**
+   Copy `.env.example` to `.env` and fill in your credentials:
+   ```bash
+   cp .env.example .env
+   ```
 
-* PostgreSQL
-* Prisma ORM
+3. **Generate Prisma client & run migrations:**
+   ```bash
+   npx prisma generate
+   npx prisma migrate deploy
+   ```
 
-## Setup Instructions
+4. **Run in development or production:**
+   ```bash
+   # Development
+   npm run dev
 
-### Prerequisites
+   # Production build
+   npm run build
+   npm start
+   ```
 
-* Node.js (v18 or above recommended)
-* npm
-* PostgreSQL
+## Environment Variables
 
-### Backend Setup
-
-```termina(run these commands on terminal)
-# First go to backend directory
-npm install
-
-# Generate Prisma client to develop the environment for prisma to run
-npx prisma generate
-
-# Run database migrations to apply all one by one
-npx prisma migrate dev
-
-# Start backend server
-npm run dev
-```
-
-### Environment Variables
-
-A `.env` file is required for both frontend and backend. It typically includes:
-
-. Database connection string
-. Authentication secrets
-
-## Repository Structure & Branching
-
-### Main Branches
-
-* `master` – Production-ready code
-* `develop` – Stable development branch
-
-### Feature & Supporting Branches
-
-* `feature/ui`
-* `cv`
-* `Smart-Meet-Server-only`
-* `Backend`
-* `server`
-* `integration_b`
-
-## TODOs
-
-The following items are planned for future sprints:
-
-* Video mode during meetings (participants cannot currently see each other)
-* Improvement and optimization of CV module
-* Real-time warnings when participant attentiveness drops below a threshold
-* Attendance calculation based on attention metrics
+| Variable | Description |
+|---|---|
+| `DATABASE_URL` | PostgreSQL connection string |
+| `JWT_SECRET` | Secret key for signing JWT auth tokens |
+| `STREAM_API_KEY` | Stream Video/Chat API key |
+| `STREAM_API_SECRET` | Stream Video/Chat API secret |
+| `BREVO_API_KEY` | Brevo transactional email API key |
+| `SENDER_EMAIL` | Verified sender email address in Brevo |
+| `CV_MODULE_LINK` | Base URL of the external CV engagement inference service (optional) |
+| `PORT` | Server port (defaults to `4000`) |

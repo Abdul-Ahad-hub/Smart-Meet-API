@@ -6,20 +6,15 @@ type Users {
   id: Int!
   name: String!
   email: String!
-  password: String!
   ImagePath: String
   active: Boolean!
-  code: String
-  codeActivationTime: String
   accountType: String
   role: String
-  codeVerified: Boolean
   createdAt: String
   organization: [Organization!]
   member: [OrganizationMember!]
   ownedOrganizations: [Organization!]
 }
-
 
 type Organization {
   id: Int!
@@ -31,9 +26,9 @@ type Organization {
   domainName: String
   domainRestrictionFlag: Boolean!
   ownerId: Int
-  totalParticipants:Int
+  totalParticipants: Int
   owner: Users
-  meeting(time: String  = "0", limit:Int = 0): [Meeting!]
+  meeting(time: String = "0", limit: Int = 0): [Meeting!]
   members: [OrganizationMember!]
 }
 
@@ -55,13 +50,12 @@ type Meeting {
   weekly: Boolean!
   startTime: String!
   hostId: Int!
-  EnableEngagement:Boolean!
-  Engagment:Int!
-  meetingDuration:Int!
-  meetingLink:String!
+  EnableEngagement: Boolean!
+  Engagment: Int!
+  meetingDuration: Int!
+  meetingLink: String!
   organization: Organization!
   host: Users!
-
   participants: [MeetingParticipant!]
 }
 
@@ -81,13 +75,12 @@ type MeetingParticipant {
   user: Users!
 }
 
-
 # =========================
 #        QUERIES (GET)
 # =========================
 
 type Query {
   getUserbyId: Users
-  getOrganizationbyId(id:Int!):Organization
-  getMeetingById(id:Int!):Meeting
+  getOrganizationbyId(id: Int!): Organization
+  getMeetingById(id: Int!): Meeting
 }

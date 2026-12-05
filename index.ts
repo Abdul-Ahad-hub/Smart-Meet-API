@@ -1,3 +1,4 @@
+import "dotenv/config";
 import express from "express";
 import { ApolloServer } from "@apollo/server";
 import { expressMiddleware } from "@apollo/server/express4";
@@ -27,50 +28,50 @@ const typeDefs = readFileSync(
 );
 
 const startServer = async () => {
-
   await PostSQLClient.connectWithRetry();
   const server = new ApolloServer({ typeDefs, resolvers });
   await server.start();
 
-  app.use(cors({
-    origin: '*',
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'ngrok-skip-browser-warning']
-  }));
+  app.use(
+    cors({
+      origin: "*",
+      methods: ["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+      allowedHeaders: ["Content-Type", "Authorization", "ngrok-skip-browser-warning"],
+    })
+  );
+
+  app.use(bodyParser.json({ limit: "10mb" }));
+  app.use(express.urlencoded({ extended: true }));
 
   app.use(
     "/graphql",
     verifyUser,
-    cors(),
-    bodyParser.json(),
-    (req, res, next) => {
-      next();
-    },
     expressMiddleware(server, {
-      context: async ({ req }) => {
-        //@ts-ignore
-        console.error('[Context]: ', req.user?.id);
-        //@ts-ignore
+      context: async ({ req }: any) => {
         return { userId: req.user?.id };
       },
     })
   );
 
-  app.use(bodyParser.json({ limit: "10mb" }));
-  app.use(cors());
-  
-  // Serve uploads folder
-  app.use("/uploads", express.static(path.join(__dirname, "uploads")));
+  // Serve uploads folder relative to project working directory
+  app.use("/uploads", express.static(path.resolve(process.cwd(), "uploads")));
 
   // REST routes
   app.use("/api", userRoute);
   app.use("/api", organRoute);
   app.use("/api", MeetingRoute);
   app.use("/api", MemberRoute);
- 
-  app.get("/check", (req, res) => {
-    console.log("server checked!");
+
+  app.get("/check", (_req, res) => {
     res.status(200).json("Everything is okay");
+  });
+
+  // Global JSON error handler (catches Multer & unexpected errors cleanly)
+  app.use((err: any, _req: any, res: any, _next: any) => {
+    console.error("[Unhandled Error]:", err);
+    const status = err?.status || (err?.name === "MulterError" ? 400 : 500);
+    const message = err?.message || "Internal Server Error";
+    res.status(status).json({ message });
   });
 
   app.listen(port, () => {
@@ -78,6 +79,7 @@ const startServer = async () => {
   });
 };
 
-startServer();
-
-
+startServer().catch((err) => {
+  console.error("Failed to start server:", err);
+  process.exit(1);
+});

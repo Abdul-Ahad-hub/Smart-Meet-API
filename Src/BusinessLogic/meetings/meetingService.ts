@@ -2,76 +2,127 @@ import type { IOrganizationService } from "../../Domain/InterFaces/IOrganization
 //@ts-ignore
 import { ApplicationError } from "../ErrorHandling/appErrors.js";
 import type { IMeetingService } from "../../Domain/InterFaces/IMeetingService.js";
-import type { MeetingDTOs } from "../../Domain/DTOs/MeetingDTOs/meetingDTOs.js";
-import type { MeetingParticipantDto } from "../../Domain/DTOs/MeetingDTOs/meetingDTOs.js";
- 
+import type { MeetingDTOs, MeetingParticipantDto } from "../../Domain/DTOs/MeetingDTOs/meetingDTOs.js";
 //@ts-ignore
 import { MeetingValidator } from "./meetingChecks.js";
+
 export class MeetingService {
+  private meetingDataStorage: IMeetingService;
+  private validation: MeetingValidator;
 
-    private meetingDataStorage:IMeetingService;
-    private validation: MeetingValidator;
+  constructor(OD: IOrganizationService, MS: IMeetingService) {
+    this.meetingDataStorage = MS;
+    this.validation = new MeetingValidator(OD);
+  }
 
-    constructor(OD:IOrganizationService , MS: IMeetingService){
-        this.meetingDataStorage = MS;
-        this.validation = new MeetingValidator(OD)
+  async createMeeting(meeting: MeetingDTOs): Promise<MeetingDTOs> {
+    const startTime =
+      meeting.startTime instanceof Date ? meeting.startTime : new Date(meeting.startTime);
+
+    const validTime = this.validation.isTimeValid(startTime);
+    const organization = await this.validation.isOrganizationExists(meeting.organizationId);
+
+    if (!validTime) {
+      throw new ApplicationError(400, "Start Time is not Valid");
+    }
+    if (!organization) {
+      throw new ApplicationError(400, "Organization Not Exists");
+    }
+    return this.meetingDataStorage.createMeeting({ ...meeting, startTime });
+  }
+
+  async createMeetingParticipant(
+    meeting: MeetingParticipantDto
+  ): Promise<MeetingParticipantDto> {
+    return this.meetingDataStorage.createMeetingParticpant(meeting);
+  }
+
+  async updateMeeting(
+    meeting: Partial<MeetingDTOs> & { id: number },
+    requestingUserId?: number
+  ): Promise<MeetingDTOs> {
+    const existing = await this.meetingDataStorage.getMeetingByid(Number(meeting.id));
+    if (!existing) {
+      throw new ApplicationError(404, "Meeting Not Found");
+    }
+    if (requestingUserId !== undefined && existing.hostId !== requestingUserId) {
+      throw new ApplicationError(403, "Unauthorized");
     }
 
-    async createMeeting(meeting:MeetingDTOs ):Promise<MeetingDTOs> {
-        const startTime = meeting.startTime instanceof Date ? meeting.startTime : new Date(meeting.startTime);
+    const nextStartTime = meeting.startTime
+      ? meeting.startTime instanceof Date
+        ? meeting.startTime
+        : new Date(meeting.startTime)
+      : existing.startTime;
 
-        const validTime = this.validation.isTimeValid(startTime);
-        const organization =await this.validation.isOrganizationExists(meeting.organizationId);
-
-        if (!validTime ){
-            throw new ApplicationError(400 , "Start Time is not Valid");
-        }
-        if (!organization){
-            throw new ApplicationError(400 , "Organization Not Exists");
-        }
-        const meet:MeetingDTOs = await this.meetingDataStorage.createMeeting(meeting);
-        return meet;
+    if (Number.isNaN(nextStartTime.getTime())) {
+      throw new ApplicationError(400, "Start Time is not valid");
     }
 
-
-    async createMeetingParticipant(meeting:MeetingParticipantDto ):Promise<MeetingParticipantDto> 
-    { 
-    const result:MeetingParticipantDto = await this.meetingDataStorage.createMeetingParticpant(meeting);
-    return result;
+    // Only enforce future startTime if the user actually changed startTime
+    if (
+      meeting.startTime &&
+      nextStartTime.getTime() !== new Date(existing.startTime).getTime() &&
+      !this.validation.isTimeValid(nextStartTime)
+    ) {
+      throw new ApplicationError(400, "Start Time is not valid");
     }
 
-    async updateMeeting(meeting:MeetingDTOs ):Promise<MeetingDTOs> {
-        const validTime = this.validation.isTimeValid(meeting.startTime);
-        const organization =await this.validation.isOrganizationExists(meeting.organizationId);
-
-        if (!validTime ){
-            throw new ApplicationError(400 , "End Time is not valid");
-        }
-        if (!organization){
-            throw new ApplicationError(400 , "organization Not Exists");
-        }
-        const meet:MeetingDTOs = await this.meetingDataStorage.updateMeeting(meeting.id,meeting);
-        return meet;
+    const orgId = meeting.organizationId
+      ? Number(meeting.organizationId)
+      : existing.organizationId;
+    const organization = await this.validation.isOrganizationExists(orgId);
+    if (!organization) {
+      throw new ApplicationError(400, "Organization Not Exists");
     }
 
-    async cancelMeeting(userId:number,meetingId:number):Promise<boolean>{
-        
-        const meetingDB:MeetingDTOs | null = await this.meetingDataStorage.getMeetingByid(meetingId);    
-        if(meetingDB == null){
-            throw new ApplicationError(404,"Meeting Not Found")
-        }
+    const merged: MeetingDTOs = {
+      id: existing.id,
+      name: meeting.name ?? existing.name,
+      description:
+        meeting.description !== undefined ? meeting.description : existing.description,
+      organizationId: orgId,
+      startTime: nextStartTime,
+      daily: meeting.daily !== undefined ? Boolean(meeting.daily) : existing.daily,
+      weekly: meeting.weekly !== undefined ? Boolean(meeting.weekly) : existing.weekly,
+      EnableEngagement:
+        meeting.EnableEngagement !== undefined
+          ? Boolean(meeting.EnableEngagement)
+          : existing.EnableEngagement,
+      hostId: existing.hostId,
+      meetingDuration:
+        meeting.meetingDuration && !Number.isNaN(Number(meeting.meetingDuration))
+          ? Number(meeting.meetingDuration)
+          : existing.meetingDuration,
+      meetingLink: meeting.meetingLink ?? existing.meetingLink,
+      Engagment:
+        meeting.Engagment !== undefined && !Number.isNaN(Number(meeting.Engagment))
+          ? Number(meeting.Engagment)
+          : existing.Engagment,
+    };
 
-        const organization =await this.validation.isOrganizationExists(meetingDB.organizationId);
-        if (!organization){
-            throw new ApplicationError(400 , "Organization is not Valid");
-        }
+    return this.meetingDataStorage.updateMeeting(existing.id, merged);
+  }
 
-        if(userId !=meetingDB.hostId){
-            throw new ApplicationError(403 , "UnAutherized");
-        }
-
-        const del:number = await this.meetingDataStorage.deleteMeeting(meetingDB.id);
-        return del != 0;
+  async cancelMeeting(userId: number, meetingId: number): Promise<boolean> {
+    const meetingDB: MeetingDTOs | null =
+      await this.meetingDataStorage.getMeetingByid(meetingId);
+    if (meetingDB == null) {
+      throw new ApplicationError(404, "Meeting Not Found");
     }
-    
+
+    const organization = await this.validation.isOrganizationExists(
+      meetingDB.organizationId
+    );
+    if (!organization) {
+      throw new ApplicationError(400, "Organization is not Valid");
+    }
+
+    if (userId != meetingDB.hostId) {
+      throw new ApplicationError(403, "Unauthorized");
+    }
+
+    const del: number = await this.meetingDataStorage.deleteMeeting(meetingDB.id);
+    return del != 0;
+  }
 }

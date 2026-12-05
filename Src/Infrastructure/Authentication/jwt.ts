@@ -1,22 +1,22 @@
-import jwt, { type JwtPayload } from "jsonwebtoken";
+import jwt from "jsonwebtoken";
 
-const SECRET_KEY = process.env.JWT_SECRET || 'key123434'
+const getSecretKey = () => {
+  if (!process.env.JWT_SECRET && process.env.NODE_ENV === "production") {
+    console.warn("[JWT] Warning: JWT_SECRET is not set in production environment.");
+  }
+  return process.env.JWT_SECRET || "key123434";
+};
 
-export function generateToken(userId: number, email: string ) {
-  const token = jwt.sign(
-    { "id":userId, 
-    "email":email,
- }, 
-    SECRET_KEY);
-  return token;
+export function generateToken(userId: number, email: string) {
+  return jwt.sign({ id: userId, email }, getSecretKey(), {
+    expiresIn: "7d",
+  });
 }
-
 
 export function verifyToken(token: string) {
   try {
-    const decoded = jwt.verify(token, SECRET_KEY);
-    return decoded; 
-  } catch (err) {
-    return null; 
+    return jwt.verify(token, getSecretKey());
+  } catch {
+    return null;
   }
 }
