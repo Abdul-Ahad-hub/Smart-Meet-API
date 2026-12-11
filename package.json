@@ -8,6 +8,7 @@
     "build": "tsc && npm run copy-assets",
     "copy-assets": "node -e \"const fs=require('fs'),path=require('path');fs.mkdirSync(path.join('dist','Src','Infrastructure','GraphQL'),{recursive:true});fs.copyFileSync(path.join('Src','Infrastructure','GraphQL','schema.graphql'),path.join('dist','Src','Infrastructure','GraphQL','schema.graphql'));\"",
     "start": "node dist/index.js",
+    "postinstall": "prisma generate",
     "prisma:generate": "prisma generate"
   },
   "keywords": [],

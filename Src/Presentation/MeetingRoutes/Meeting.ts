@@ -444,8 +444,12 @@ MeetingRoute.post("/metrics", verifyUser, async (req: any, res) => {
       participant.samples += 1;
     }
 
-    // Persist immediately on first heartbeat and every 3 heartbeats (~15s)
-    if (participant.heartbeatCount === 1 || participant.heartbeatCount % 3 === 0) {
+    // Persist immediately on first heartbeat, every 3 heartbeats (~15s), or on every request in serverless
+    if (
+      Boolean(process.env.VERCEL) ||
+      participant.heartbeatCount === 1 ||
+      participant.heartbeatCount % 3 === 0
+    ) {
       const base = participantBaselines.get(baselineKey(meetingIdNum, authUserId)) ?? null;
       const snapshot = computeParticipantSnapshot(
         meetingIdNum,
