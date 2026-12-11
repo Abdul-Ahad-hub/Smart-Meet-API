@@ -105,6 +105,17 @@ export class OrganizationDbRepo implements IOrganizationService {
     });
   }
 
+  async hasOrganizationAccess(userId: number, orgId: number): Promise<boolean> {
+    const org = await this.postSQlClient.organization.findFirst({
+      where: {
+        id: orgId,
+        OR: [{ ownerId: userId }, { members: { some: { userId } } }],
+      },
+      select: { id: true },
+    });
+    return org !== null;
+  }
+
   async getOrganizationByHostOrMember(
     userId: number,
     orgId: number
@@ -121,7 +132,11 @@ export class OrganizationDbRepo implements IOrganizationService {
             user: true,
           },
         },
-        meeting: true,
+        meeting: {
+          include: {
+            participants: true,
+          },
+        },
       },
     });
   }

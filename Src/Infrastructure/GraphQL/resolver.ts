@@ -13,13 +13,28 @@ const organmMember: OrganizationMemberDbRepo = new OrganizationMemberDbRepo();
 const organ: OrganizationDbRepo = new OrganizationDbRepo();
 const meetings: MeetingDbRepo = new MeetingDbRepo();
 
+function hasHubSelections(info: any): boolean {
+  const selections = info?.fieldNodes?.[0]?.selectionSet?.selections;
+  if (!Array.isArray(selections)) return false;
+  return selections.some(
+    (sel: any) =>
+      sel?.kind === "Field" &&
+      (sel.name?.value === "member" ||
+        sel.name?.value === "ownedOrganizations" ||
+        sel.name?.value === "organization")
+  );
+}
+
 export const resolvers = {
   Query: {
-    getUserbyId: async (_: any, _args: any, context: any) => {
+    getUserbyId: async (_: any, _args: any, context: any, info: any) => {
       if (!context?.userId) {
         throw new GraphQLError("Unauthorized", {
           extensions: { code: "UNAUTHENTICATED" },
         });
+      }
+      if (hasHubSelections(info)) {
+        return await userFetcher.getUserHubById(context.userId);
       }
       return await userFetcher.getUserbyId(context.userId);
     },
@@ -38,7 +53,7 @@ export const resolvers = {
     },
 
     getMeetingById: async (_: any, args: any, context: any) => {
-      const meeting = await meetings.getMeetingByid(args.id);
+      const meeting = await meetings.getMeetingByIdWithDetails(args.id);
       if (!meeting) {
         throw new GraphQLError("Meeting not found", {
           extensions: { code: "NOT_FOUND" },
@@ -46,18 +61,20 @@ export const resolvers = {
       }
 
       const userId = Number(context?.userId);
-      if (meeting.hostId !== userId) {
-        const orgAccess = await organ.getOrganizationByHostOrMember(
-          userId,
-          meeting.organizationId
+      const hasDirectAccess =
+        meeting.hostId === userId ||
+        meeting.organization?.ownerId === userId ||
+        meeting.participants?.some((p: any) => p.userId === userId);
+
+      if (!hasDirectAccess) {
+        const membership = await organmMember.getMemberByUserAndOrganization(
+          meeting.organizationId,
+          userId
         );
-        if (!orgAccess) {
-          const participant = await meetings.getParticipantRecord(meeting.id, userId);
-          if (!participant) {
-            throw new GraphQLError("Access denied", {
-              extensions: { code: "FORBIDDEN" },
-            });
-          }
+        if (!membership) {
+          throw new GraphQLError("Access denied", {
+            extensions: { code: "FORBIDDEN" },
+          });
         }
       }
 
@@ -72,6 +89,7 @@ export const resolvers = {
     },
     ownedOrganizations: async (obj: any) => {
       if (obj.ownedOrganizations) return obj.ownedOrganizations;
+      if (obj.organization) return obj.organization;
       return await organ.getOrganizationByHost(obj.id);
     },
     organization: async (obj: any) => {
@@ -92,8 +110,16 @@ export const resolvers = {
     meeting: async (obj: any, args: { time?: string; limit?: number }) => {
       const time = args?.time ?? "0";
       const limit = args?.limit ?? 0;
-      if (obj.meeting && time === "0" && limit === 0) {
-        return obj.meeting;
+      if (Array.isArray(obj.meeting)) {
+        const cutoff =
+          time && !isNaN(Number(time)) ? Number(time) : new Date(0).getTime();
+        const filtered = obj.meeting
+          .filter((m: any) => new Date(m.startTime).getTime() > cutoff)
+          .sort(
+            (a: any, b: any) =>
+              new Date(a.startTime).getTime() - new Date(b.startTime).getTime()
+          );
+        return limit > 0 ? filtered.slice(0, limit) : filtered;
       }
       return await meetings.getMeetingbyTime(time, obj.id, limit);
     },

@@ -56,6 +56,23 @@ export class userDbRepo implements IUserService{
         const users:InternalUserDTO |null  = await this.postSQlClient.users.findUnique({where:{id : ids}}) ; 
         return users;
     }
+    async getUserHubById(ids: number) {
+        return this.postSQlClient.users.findUnique({
+            where: { id: ids },
+            include: {
+                member: {
+                    include: {
+                        organization: {
+                            include: { meeting: true },
+                        },
+                    },
+                },
+                organization: {
+                    include: { meeting: true },
+                },
+            },
+        });
+    }
     async getUserbyEmail(emails: string): Promise<InternalUserDTO | null> {
         const users:InternalUserDTO |null   = await this.postSQlClient.users.findUnique({where:{email : emails}}) ; 
         return users;

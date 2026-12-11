@@ -19,6 +19,9 @@ import {
   getMeeting as getSession,
   endMeeting as deleteSession,
   endingMeetings,
+  markMeetingEnded,
+  clearMeetingEnded,
+  isMeetingRecentlyEnded,
   type ParticipantStats,
 } from "../MeetingSession/session.js";
 
@@ -123,7 +126,11 @@ const participantBaselines = new Map<
 const baselineKey = (meetingId: string | number, userId: number) =>
   `${String(meetingId)}:${userId}`;
 
-async function ensureSessionAndParticipant(meetingIdRaw: string | number, userId: number) {
+async function ensureSessionAndParticipant(
+  meetingIdRaw: string | number,
+  userId: number,
+  initialCameraOn = false
+) {
   const meetingIdNum = Number(meetingIdRaw);
   if (Number.isNaN(meetingIdNum)) return null;
 
@@ -136,25 +143,25 @@ async function ensureSessionAndParticipant(meetingIdRaw: string | number, userId
 
   let participant = session.participants.get(userId);
   if (!participant) {
-    const dbUser = await userRepo.getUserbyId(userId);
-    const dbRecord = await meetingRepo.getParticipantRecord(meetingIdNum, userId);
-    if (dbRecord) {
-      participantBaselines.set(baselineKey(meetingIdNum, userId), {
-        totalActiveSeconds: dbRecord.totalActiveSeconds,
-        avgAttention: dbRecord.avgAttention,
-        avgGaze: dbRecord.avgGaze,
-        avgFace: dbRecord.avgFace,
-        firstJoinTime: dbRecord.firstJoinTime,
-      });
-    }
     const now = new Date();
+    const [dbUser, dbRecord] = await Promise.all([
+      userRepo.getUserbyId(userId),
+      meetingRepo.ensureParticipantJoined(meetingIdNum, userId, now),
+    ]);
+    participantBaselines.set(baselineKey(meetingIdNum, userId), {
+      totalActiveSeconds: dbRecord.totalActiveSeconds,
+      avgAttention: dbRecord.avgAttention,
+      avgGaze: dbRecord.avgGaze,
+      avgFace: dbRecord.avgFace,
+      firstJoinTime: dbRecord.firstJoinTime,
+    });
     participant = {
       userId,
       name: dbUser?.name ?? `User ${userId}`,
       isActive: true,
-      cameraOn: true,
+      cameraOn: initialCameraOn,
       currentJoinTime: now,
-      firstJoinTime: dbRecord?.firstJoinTime ?? now,
+      firstJoinTime: dbRecord.firstJoinTime ?? now,
       lastLeaveTime: null,
       totalActiveSeconds: 0,
       engagementSum: 0,
@@ -163,6 +170,7 @@ async function ensureSessionAndParticipant(meetingIdRaw: string | number, userId
       samples: 0,
       deepSamples: 0,
       flushedSeconds: 0,
+      heartbeatCount: 0,
     };
     session.participants.set(userId, participant);
   }
@@ -240,7 +248,7 @@ MeetingRoute.delete("/DeleteMeeting/:meetingID", verifyUser, async (req: any, re
 
 MeetingRoute.post("/JoinMeeting", verifyUser, async (req: any, res) => {
   try {
-    const { meetingId } = req.body;
+    const { meetingId, cameraOn } = req.body;
     if (!meetingId) {
       return res.status(400).json({ message: "Meeting ID missing" });
     }
@@ -250,29 +258,34 @@ MeetingRoute.post("/JoinMeeting", verifyUser, async (req: any, res) => {
       return res.status(400).json({ message: "Invalid meeting ID" });
     }
 
+    const initialCameraOn = parseBool(cameraOn, false);
     const authUserId = Number(req.user.id);
-    const dbUser = await userRepo.getUserbyId(authUserId);
+    const [dbUser, dbMeeting] = await Promise.all([
+      userRepo.getUserbyId(authUserId),
+      meetingRepo.getMeetingByid(meetingIdNum),
+    ]);
+
     if (!dbUser) {
       return res.status(404).json({ message: "User not found" });
     }
-
-    const dbMeeting = await meetingRepo.getMeetingByid(meetingIdNum);
     if (!dbMeeting) {
       return res.status(404).json({ message: "Meeting not found" });
     }
 
     const isHost = dbMeeting.hostId === dbUser.id;
     if (!isHost) {
-      const orgAccess = await organRepo.getOrganizationByHostOrMember(
+      const hasAccess = await organRepo.hasOrganizationAccess(
         dbUser.id,
         dbMeeting.organizationId
       );
-      if (!orgAccess) {
+      if (!hasAccess) {
         return res
           .status(403)
           .json({ message: "You do not have permission to join this meeting" });
       }
     }
+
+    clearMeetingEnded(meetingIdNum);
 
     const cleanImage =
       dbUser.ImagePath &&
@@ -281,67 +294,70 @@ MeetingRoute.post("/JoinMeeting", verifyUser, async (req: any, res) => {
         ? dbUser.ImagePath.trim()
         : undefined;
 
-    await serverClient.upsertUsers([
-      {
-        id: String(dbUser.id),
-        role: "user",
-        name: dbUser.name,
-        ...(cleanImage ? { image: cleanImage } : {}),
-      },
+    const now = new Date();
+    const call = serverClient.video.call("default", String(meetingIdNum));
+
+    const [, , dbRecord] = await Promise.all([
+      serverClient.upsertUsers([
+        {
+          id: String(dbUser.id),
+          role: "user",
+          name: dbUser.name,
+          ...(cleanImage ? { image: cleanImage } : {}),
+        },
+      ]),
+      call
+        .getOrCreate({
+          data: {
+            created_by_id: String(dbMeeting.hostId),
+            members: [
+              {
+                user_id: String(dbUser.id),
+                role: isHost ? "admin" : "user",
+              },
+            ],
+          },
+        })
+        .catch((callErr) => {
+          console.warn("Stream call.getOrCreate warning:", callErr);
+        }),
+      meetingRepo.ensureParticipantJoined(meetingIdNum, dbUser.id, now),
     ]);
 
-    // Ensure the call exists server-side with host as creator and member roles scoped to this call
-    try {
-      const call = serverClient.video.call("default", String(meetingIdNum));
-      await call.getOrCreate({
-        data: {
-          created_by_id: String(dbMeeting.hostId),
-          members: [
-            {
-              user_id: String(dbUser.id),
-              role: isHost ? "admin" : "user",
-            },
-          ],
-        },
-      });
-    } catch (callErr) {
-      console.warn("Stream call.getOrCreate warning:", callErr);
-    }
-
     const session = createSession(meetingIdNum, dbMeeting.hostId);
-    const now = new Date();
-
-    // Load DB baseline if user is rejoining after an earlier leave or server restart
-    const dbRecord = await meetingRepo.ensureParticipantJoined(
-      meetingIdNum,
-      dbUser.id,
-      now
-    );
-    participantBaselines.set(baselineKey(meetingIdNum, dbUser.id), {
-      totalActiveSeconds: dbRecord.totalActiveSeconds,
-      avgAttention: dbRecord.avgAttention,
-      avgGaze: dbRecord.avgGaze,
-      avgFace: dbRecord.avgFace,
-      firstJoinTime: dbRecord.firstJoinTime,
-    });
-
     const existingInMem = session.participants.get(dbUser.id);
-    session.participants.set(dbUser.id, {
-      userId: dbUser.id,
-      name: dbUser.name,
-      isActive: true,
-      cameraOn: true,
-      currentJoinTime: now,
-      firstJoinTime: existingInMem?.firstJoinTime ?? dbRecord.firstJoinTime ?? now,
-      lastLeaveTime: null,
-      totalActiveSeconds: existingInMem?.totalActiveSeconds ?? 0,
-      engagementSum: existingInMem?.engagementSum ?? 0,
-      gazeSum: existingInMem?.gazeSum ?? 0,
-      postureSum: existingInMem?.postureSum ?? 0,
-      samples: existingInMem?.samples ?? 0,
-      deepSamples: existingInMem?.deepSamples ?? 0,
-      flushedSeconds: existingInMem?.flushedSeconds ?? 0,
-    });
+
+    if (existingInMem) {
+      existingInMem.isActive = true;
+      existingInMem.cameraOn = initialCameraOn;
+      existingInMem.currentJoinTime = now;
+      existingInMem.lastLeaveTime = null;
+    } else {
+      participantBaselines.set(baselineKey(meetingIdNum, dbUser.id), {
+        totalActiveSeconds: dbRecord.totalActiveSeconds,
+        avgAttention: dbRecord.avgAttention,
+        avgGaze: dbRecord.avgGaze,
+        avgFace: dbRecord.avgFace,
+        firstJoinTime: dbRecord.firstJoinTime,
+      });
+      session.participants.set(dbUser.id, {
+        userId: dbUser.id,
+        name: dbUser.name,
+        isActive: true,
+        cameraOn: initialCameraOn,
+        currentJoinTime: now,
+        firstJoinTime: dbRecord.firstJoinTime ?? now,
+        lastLeaveTime: null,
+        totalActiveSeconds: 0,
+        engagementSum: 0,
+        gazeSum: 0,
+        postureSum: 0,
+        samples: 0,
+        deepSamples: 0,
+        flushedSeconds: 0,
+        heartbeatCount: 0,
+      });
+    }
 
     const token = serverClient.generateUserToken({
       user_id: String(dbUser.id),
@@ -358,6 +374,14 @@ MeetingRoute.post("/JoinMeeting", verifyUser, async (req: any, res) => {
         role: isHost ? "Host" : "Participant",
         isHost,
       },
+      meeting: {
+        id: dbMeeting.id,
+        name: dbMeeting.name,
+        hostId: dbMeeting.hostId,
+        organizationId: dbMeeting.organizationId,
+        meetingDuration: dbMeeting.meetingDuration,
+        startTime: dbMeeting.startTime,
+      },
     });
   } catch (error) {
     console.error("JoinMeeting error:", error);
@@ -367,37 +391,61 @@ MeetingRoute.post("/JoinMeeting", verifyUser, async (req: any, res) => {
 
 MeetingRoute.post("/metrics", verifyUser, async (req: any, res) => {
   try {
-    const { meetingId, attention, posture, window } = req.body;
+    const { meetingId, attention, posture, window, cameraOn, hasFace } = req.body;
     const authUserId = Number(req.user.id);
     if (!meetingId || Number.isNaN(authUserId)) {
       return res.status(400).json({ message: "Missing required fields" });
     }
 
-    const ensured = await ensureSessionAndParticipant(meetingId, authUserId);
+    if (isMeetingRecentlyEnded(meetingId)) {
+      return res.send({ ok: false, ended: true });
+    }
+
+    const camFlag =
+      cameraOn !== undefined ? parseBool(cameraOn, false) : undefined;
+    const ensured = await ensureSessionAndParticipant(
+      meetingId,
+      authUserId,
+      camFlag ?? false
+    );
     if (!ensured) {
       return res.status(404).json({ message: "Meeting not found" });
     }
 
     const { participant, meetingIdNum } = ensured;
-    if (!participant.isActive || !participant.cameraOn) {
-      return res.send({ ignored: true });
+    if (!participant.isActive) {
+      participant.isActive = true;
+    }
+    if (camFlag !== undefined) {
+      participant.cameraOn = camFlag;
     }
 
     const rawWindow = Number(window);
     const windowSec =
       Number.isFinite(rawWindow) && rawWindow > 0 && rawWindow <= 60 ? rawWindow : 5;
-    const attNum = Number(attention);
-    const posNum = Number(posture);
-    const safeAttention = Number.isFinite(attNum) ? Math.min(100, Math.max(0, attNum)) : 0;
-    const safePosture = Number.isFinite(posNum) ? Math.min(100, Math.max(0, posNum)) : 0;
 
     participant.totalActiveSeconds += windowSec;
-    participant.gazeSum += safeAttention;
-    participant.postureSum += safePosture;
-    participant.samples += 1;
+    participant.heartbeatCount += 1;
 
-    // Periodic checkpoint every 6 samples (~30s) so crashes/tab-closes never lose reports
-    if (participant.samples % 6 === 0) {
+    const faceDetected = hasFace === undefined ? true : parseBool(hasFace, false);
+    const attNum = Number(attention);
+    const posNum = Number(posture);
+    if (
+      participant.cameraOn &&
+      faceDetected &&
+      Number.isFinite(attNum) &&
+      Number.isFinite(posNum) &&
+      (attNum > 0 || posNum > 0)
+    ) {
+      const safeAttention = Math.min(100, Math.max(0, attNum));
+      const safePosture = Math.min(100, Math.max(0, posNum));
+      participant.gazeSum += safeAttention;
+      participant.postureSum += safePosture;
+      participant.samples += 1;
+    }
+
+    // Persist immediately on first heartbeat and every 3 heartbeats (~15s)
+    if (participant.heartbeatCount === 1 || participant.heartbeatCount % 3 === 0) {
       const base = participantBaselines.get(baselineKey(meetingIdNum, authUserId)) ?? null;
       const snapshot = computeParticipantSnapshot(
         meetingIdNum,
@@ -519,6 +567,10 @@ MeetingRoute.post("/leave", verifyUser, async (req: any, res) => {
       return res.status(400).json({ message: "Missing required fields" });
     }
 
+    if (isMeetingRecentlyEnded(meetingId)) {
+      return res.send({ ok: true, alreadyEnded: true });
+    }
+
     const ensured = await ensureSessionAndParticipant(meetingId, authUserId);
     if (!ensured) {
       return res.status(404).json({ message: "Meeting not found" });
@@ -528,6 +580,13 @@ MeetingRoute.post("/leave", verifyUser, async (req: any, res) => {
     const leaveTime = new Date();
     participant.isActive = false;
     participant.lastLeaveTime = leaveTime;
+
+    if (participant.totalActiveSeconds === 0 && participant.currentJoinTime) {
+      participant.totalActiveSeconds = Math.max(
+        1,
+        Math.round((leaveTime.getTime() - participant.currentJoinTime.getTime()) / 1000)
+      );
+    }
 
     const base = participantBaselines.get(baselineKey(meetingIdNum, authUserId)) ?? null;
     const snapshot = computeParticipantSnapshot(
@@ -569,34 +628,51 @@ MeetingRoute.post("/end", verifyUser, async (req: any, res) => {
       return res.status(200).json({ ok: true, message: "Meeting is already ending" });
     }
     endingMeetings.add(key);
+    markMeetingEnded(meetingIdNum);
 
     const session = getSession(meetingIdNum);
     const meetingEndTime = new Date();
     const failures: number[] = [];
+    const savedUserIds = new Set<number>();
 
     if (session) {
-      for (const participant of session.participants.values()) {
-        const base =
-          participantBaselines.get(baselineKey(meetingIdNum, participant.userId)) ?? null;
-        const leaveTime = participant.isActive
-          ? meetingEndTime
-          : participant.lastLeaveTime ?? meetingEndTime;
+      const participantsList = Array.from(session.participants.values());
+      const results = await Promise.allSettled(
+        participantsList.map(async (participant) => {
+          if (participant.totalActiveSeconds === 0 && participant.currentJoinTime) {
+            participant.totalActiveSeconds = Math.max(
+              1,
+              Math.round(
+                (meetingEndTime.getTime() - participant.currentJoinTime.getTime()) / 1000
+              )
+            );
+          }
 
-        const snapshot = computeParticipantSnapshot(
-          meetingIdNum,
-          participant,
-          base,
-          leaveTime
-        );
+          const base =
+            participantBaselines.get(baselineKey(meetingIdNum, participant.userId)) ?? null;
+          const leaveTime = participant.isActive
+            ? meetingEndTime
+            : participant.lastLeaveTime ?? meetingEndTime;
 
-        try {
+          const snapshot = computeParticipantSnapshot(
+            meetingIdNum,
+            participant,
+            base,
+            leaveTime
+          );
           await meetingRepo.upsertParticipantSnapshot(snapshot);
           participantBaselines.delete(baselineKey(meetingIdNum, participant.userId));
-        } catch (err) {
-          console.error(`Failed to save participant ${participant.userId}:`, err);
-          failures.push(participant.userId);
+          savedUserIds.add(participant.userId);
+        })
+      );
+
+      results.forEach((result, idx) => {
+        if (result.status === "rejected") {
+          const uid = participantsList[idx].userId;
+          console.error(`Failed to save participant ${uid}:`, result.reason);
+          failures.push(uid);
         }
-      }
+      });
 
       if (failures.length > 0) {
         return res.status(500).json({
@@ -608,13 +684,53 @@ MeetingRoute.post("/end", verifyUser, async (req: any, res) => {
       deleteSession(meetingIdNum);
     }
 
-    await meetingRepo.updateMeetingEngagement(meetingIdNum);
+    // DB Backfill Safety Net: finalize any DB participants not in active memory
+    // (e.g., server restarted mid-call or client dropped before checkpointing)
+    const dbParticipants = await meetingRepo.getParticipantsByMeetingId(meetingIdNum);
+    const maxCapSec = Math.max(60, (dbMeeting.meetingDuration || 30) * 60);
+    await Promise.allSettled(
+      dbParticipants
+        .filter(
+          (p: any) =>
+            !savedUserIds.has(p.userId) &&
+            (p.lastLeaveTime === null || p.totalActiveSeconds === 0)
+        )
+        .map(async (p: any) => {
+          const fallbackSec = p.firstJoinTime
+            ? Math.min(
+                maxCapSec,
+                Math.max(
+                  1,
+                  Math.round(
+                    (meetingEndTime.getTime() - new Date(p.firstJoinTime).getTime()) / 1000
+                  )
+                )
+              )
+            : 1;
+          await meetingRepo.upsertParticipantSnapshot({
+            id: p.id,
+            meetingId: meetingIdNum,
+            userId: p.userId,
+            totalActiveSeconds: Math.max(p.totalActiveSeconds || 0, fallbackSec),
+            avgAttention: p.avgAttention || 0,
+            avgGaze: p.avgGaze || 0,
+            avgFace: p.avgFace || 0,
+            firstJoinTime: p.firstJoinTime,
+            lastLeaveTime: p.lastLeaveTime ?? meetingEndTime,
+          });
+          participantBaselines.delete(baselineKey(meetingIdNum, p.userId));
+        })
+    );
 
-    try {
-      await serverClient.video.call("default", String(meetingIdNum)).end();
-    } catch (streamErr) {
-      console.warn("Stream call.end warning:", streamErr);
-    }
+    await Promise.all([
+      meetingRepo.updateMeetingEngagement(meetingIdNum),
+      serverClient.video
+        .call("default", String(meetingIdNum))
+        .end()
+        .catch((streamErr) => {
+          console.warn("Stream call.end warning:", streamErr);
+        }),
+    ]);
 
     return res.status(200).json({ ok: true, message: "Meeting ended and stats finalized" });
   } catch (error) {

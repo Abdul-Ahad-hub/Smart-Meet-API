@@ -13,6 +13,7 @@ export type ParticipantStats = {
   samples: number;
   deepSamples: number;
   flushedSeconds: number;
+  heartbeatCount: number;
 };
 
 export type MeetingSession = {
@@ -25,6 +26,29 @@ export type MeetingSession = {
 
 const meetings = new Map<string, MeetingSession>();
 export const endingMeetings = new Set<string>();
+const recentlyEndedMeetings = new Map<string, number>();
+
+export function markMeetingEnded(meetingId: string | number) {
+  recentlyEndedMeetings.set(String(meetingId), Date.now());
+}
+
+export function clearMeetingEnded(meetingId: string | number) {
+  recentlyEndedMeetings.delete(String(meetingId));
+}
+
+export function isMeetingRecentlyEnded(
+  meetingId: string | number,
+  ttlMs = 120_000
+): boolean {
+  const key = String(meetingId);
+  const ts = recentlyEndedMeetings.get(key);
+  if (!ts) return false;
+  if (Date.now() - ts > ttlMs) {
+    recentlyEndedMeetings.delete(key);
+    return false;
+  }
+  return true;
+}
 
 export function createMeeting(meetingId: string | number, hostId: number) {
   const key = String(meetingId);

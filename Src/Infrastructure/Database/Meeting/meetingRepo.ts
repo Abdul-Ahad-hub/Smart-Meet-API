@@ -80,8 +80,8 @@ export class MeetingDbRepo implements IMeetingService {
         },
         data: {
           totalActiveSeconds: Math.max(existing.totalActiveSeconds, meet.totalActiveSeconds),
-          avgAttention: meet.avgAttention,
-          avgGaze: meet.avgGaze,
+          avgAttention: meet.avgAttention > 0 ? meet.avgAttention : existing.avgAttention,
+          avgGaze: meet.avgGaze > 0 ? meet.avgGaze : existing.avgGaze,
           avgFace: meet.avgFace > 0 ? meet.avgFace : existing.avgFace,
           firstJoinTime: existing.firstJoinTime ?? meet.firstJoinTime,
           lastLeaveTime: meet.lastLeaveTime ?? existing.lastLeaveTime,
@@ -104,6 +104,14 @@ export class MeetingDbRepo implements IMeetingService {
       });
     } catch (err: any) {
       if (err?.code === "P2002") {
+        const retry = await this.postSQlClient.meetingParticipant.findUnique({
+          where: {
+            meetingId_userId: {
+              userId: meet.userId,
+              meetingId: meet.meetingId,
+            },
+          },
+        });
         return this.postSQlClient.meetingParticipant.update({
           where: {
             meetingId_userId: {
@@ -112,11 +120,12 @@ export class MeetingDbRepo implements IMeetingService {
             },
           },
           data: {
-            totalActiveSeconds: meet.totalActiveSeconds,
-            avgAttention: meet.avgAttention,
-            avgGaze: meet.avgGaze,
+            totalActiveSeconds: Math.max(retry?.totalActiveSeconds ?? 0, meet.totalActiveSeconds),
+            ...(meet.avgAttention > 0 ? { avgAttention: meet.avgAttention } : {}),
+            ...(meet.avgGaze > 0 ? { avgGaze: meet.avgGaze } : {}),
             ...(meet.avgFace > 0 ? { avgFace: meet.avgFace } : {}),
-            lastLeaveTime: meet.lastLeaveTime,
+            firstJoinTime: retry?.firstJoinTime ?? meet.firstJoinTime,
+            lastLeaveTime: meet.lastLeaveTime ?? retry?.lastLeaveTime,
           },
         });
       }
@@ -325,6 +334,19 @@ export class MeetingDbRepo implements IMeetingService {
       where: { id: ids },
     });
     return meeting;
+  }
+
+  async getMeetingByIdWithDetails(ids: number) {
+    return this.postSQlClient.meeting.findUnique({
+      where: { id: ids },
+      include: {
+        organization: true,
+        host: true,
+        participants: {
+          include: { user: true },
+        },
+      },
+    });
   }
 
   async getParticipantsByMeetingId(meetingId: number) {
